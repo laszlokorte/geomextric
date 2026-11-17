@@ -452,38 +452,11 @@ defmodule Geomextric.Bodies do
     }
   end
 
-  def log(mot) do
-    PGA3.scale(
-      PGA3.grade(mot, 2),
-      1 / PGA3.coefficient(mot, :scalar)
-    )
-  end
-
-  def exp(bv) do
-    bv2 = PGA3.gp(bv, bv)
-    bv4 = PGA3.grade(bv2, 4)
-
-    numerator =
-      PGA3.add(
-        PGA3.add(
-          PGA3.new(scalar: 1),
-          bv
-        ),
-        PGA3.scale(bv4, 0.5)
-      )
-
-    denominator =
-      1 - PGA3.coefficient(bv2, :scalar)
-
-    PGA3.scale(numerator, 1 / denominator)
-    |> PGA3.normalize!()
-  end
-
   def pow(motor, t) do
     motor
-    |> log()
+    |> PGA3.log()
     |> PGA3.scale(t)
-    |> exp()
+    |> PGA3.exp()
   end
 
   def sweep(profile, segments, transform) do

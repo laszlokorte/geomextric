@@ -59,7 +59,7 @@ defmodule GeomextricWeb.MixProject do
       {:geomextric, in_umbrella: true},
       {:jason, "~> 1.2"},
       {:hologram, "~> 0.11.0"},
-      {:bandit, "~> 1.14.0"}
+      {:bandit, "~> 1.14.1"}
     ]
   end
 

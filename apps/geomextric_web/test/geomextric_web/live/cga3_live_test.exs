@@ -6,6 +6,10 @@ defmodule GeomextricWeb.CGA3LiveTest do
   alias Galixir.Algebras.CGA3
   alias GeomextricWeb.CGA3Motor
 
+  import GeomextricWeb.CGA3Motor
+
+  doctest GeomextricWeb.CGA3Motor
+
   test "interpolates a two-plane motor with a translated rotation" do
     motor =
       CGA3.new(
@@ -16,7 +20,48 @@ defmodule GeomextricWeb.CGA3LiveTest do
         e3m: -1.3
       )
 
-    assert {:ok, _generator} = CGA3Motor.interpolation_generator(motor)
+    assert {:error, :outside_convergence_domain} = CGA3.log(motor)
+    assert {:ok, generator} = CGA3Motor.interpolation_generator(motor)
+    assert %CGA3{} = CGA3Motor.exp(CGA3.scale(0.1, generator))
+  end
+
+  test "interpolates the translation of a half-turn screw motor" do
+    motor = CGA3.new(e13: -1.0, e123p: -1.3, e123m: -1.3)
+
+    assert CGA3Motor.motor?(motor)
+    assert {:error, :outside_convergence_domain} = CGA3.log(motor)
+
+    assert {x, y, z} = CGA3Motor.interpolate_point(motor, {0.0, 0.0, 0.0}, 0.5)
+    assert_in_delta x, 0.0, 1.0e-6
+    assert_in_delta y, 1.3, 1.0e-6
+    assert_in_delta z, 0.0, 1.0e-6
+
+    assert {x, y, z} = CGA3Motor.interpolate_point(motor, {0.0, 0.0, 0.0}, 1.0)
+    assert_in_delta x, 0.0, 1.0e-6
+    assert_in_delta y, 2.6, 1.0e-6
+    assert_in_delta z, 0.0, 1.0e-6
+
+    point = {1.0, 2.0, 3.0}
+
+    expected =
+      CGA3.point(elem(point, 0), elem(point, 1), elem(point, 2))
+      |> CGA3.transform(motor)
+      |> CGA3.point_coordinates()
+
+    actual = CGA3Motor.interpolate_point(motor, point, 1.0)
+
+    Enum.zip(Tuple.to_list(expected), Tuple.to_list(actual))
+    |> Enum.each(fn {expected_coordinate, actual_coordinate} ->
+      assert_in_delta actual_coordinate, expected_coordinate, 1.0e-6
+    end)
+  end
+
+  test "falls back to the multivector when a motor logarithm is unavailable" do
+    motor = CGA3.new(scalar: -1.0)
+
+    assert CGA3Motor.motor?(motor)
+    assert {:error, :outside_convergence_domain} = CGA3.log(motor)
+    assert {:ok, ^motor} = CGA3Motor.interpolation_generator(motor)
   end
 
   test "uses an arbitrary multivector as its flow generator when it is not a motor" do
@@ -29,14 +74,14 @@ defmodule GeomextricWeb.CGA3LiveTest do
       )
 
     assert {:ok, ^transform} = CGA3Motor.interpolation_generator(transform)
-    assert {:ok, _motor} = CGA3Motor.exp(CGA3.scale(0.5, transform))
+    assert %CGA3{} = CGA3Motor.exp(CGA3.scale(0.5, transform))
   end
 
   test "computes a screw generator for a half-turn with translation along its axis" do
     motor = CGA3.new(e23: -1.0, e123p: -1.0, e123m: -1.0)
 
     assert {:ok, generator} = CGA3Motor.interpolation_generator(motor)
-    assert {:ok, halfway_motor} = CGA3Motor.exp(CGA3.scale(0.5, generator))
+    halfway_motor = CGA3Motor.exp(CGA3.scale(0.5, generator))
 
     {x, y, z} =
       CGA3.point(0, 0, 0)
@@ -54,7 +99,7 @@ defmodule GeomextricWeb.CGA3LiveTest do
 
     for transform <- [point_pair, circle] do
       assert {:ok, ^transform} = CGA3Motor.interpolation_generator(transform)
-      assert {:ok, intermediate} = CGA3Motor.exp(CGA3.scale(0.5, transform))
+      intermediate = CGA3Motor.exp(CGA3.scale(0.5, transform))
 
       coordinates =
         CGA3.point(1, 2, 3)
@@ -137,6 +182,16 @@ defmodule GeomextricWeb.CGA3LiveTest do
                "#{representation} #{label} #{index + 1}"
              )
     end
+  end
+
+  test "renders an edge-on circle as a line instead of a zero-radius ellipse", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/cga3")
+
+    render_click(element(view, "#add-circle-y"))
+    render_hook(view, "rot", %{"v" => "-0.6", "h" => "0"})
+
+    assert has_element?(view, "#scene-object-0 line.scene-circle")
+    refute has_element?(view, "#scene-object-0 ellipse.scene-circle[ry='0.0']")
   end
 
   test "renders an imaginary point pair after switching a circle representation", %{conn: conn} do
@@ -359,6 +414,17 @@ defmodule GeomextricWeb.CGA3LiveTest do
     )
 
     refute has_element?(view, "#vector-field")
+  end
+
+  test "computes a vector field for the GP of two orthogonal planes", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/cga3")
+    render_click(element(view, "#add-plane"))
+    render_click(element(view, "#add-plane-y"))
+
+    render_change(element(view, "#cga3-vector-field-visibility"), %{"vector_field" => "on"})
+    render_async(view, 2_000)
+
+    assert has_element?(view, "#vector-field[data-arrow-count='20']")
   end
 
   test "renders vector fields for standalone circles and point pairs", %{conn: conn} do

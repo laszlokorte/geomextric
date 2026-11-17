@@ -201,29 +201,60 @@ defmodule GeomextricWeb.CGA3Live do
     Process.flag(:priority, :low)
     Process.sleep(@vector_field_debounce_ms)
 
-    with {:ok, generator} <- CGA3Motor.interpolation_generator(transform),
-         {:ok, motors} <- interpolated_motors(generator) do
-      points
-      |> Enum.with_index()
-      |> Enum.each(fn {point, point_index} ->
-        samples =
-          Enum.reduce_while(motors, {:ok, []}, fn motor, {:ok, samples} ->
-            case point |> CGA3.transform(motor) |> finite_point_coordinates() do
-              {x, y, z} -> {:cont, {:ok, [{x, y, z} | samples]}}
-              nil -> {:halt, :invalid}
+    if CGA3Motor.motor?(transform) do
+      if CGA3.zero?(CGA3.sub(transform, CGA3.one())) do
+        send(parent, {:vector_field_invalid, generation})
+      else
+        points
+        |> Enum.with_index()
+        |> Enum.each(fn {point, point_index} ->
+          samples =
+            case finite_point_coordinates(point) do
+              {x, y, z} ->
+                {:ok,
+                 for(
+                   step <- 0..10,
+                   do: CGA3Motor.interpolate_point(transform, {x, y, z}, step / 10)
+                 )}
+
+              nil ->
+                :invalid
             end
-          end)
 
-        case samples do
-          {:ok, samples} ->
-            send(parent, {:vector_field_arrow, generation, point_index, Enum.reverse(samples)})
+          case samples do
+            {:ok, samples} ->
+              send(parent, {:vector_field_arrow, generation, point_index, samples})
 
-          :invalid ->
-            send(parent, {:vector_field_arrow_invalid, generation, point_index})
-        end
-      end)
+            :invalid ->
+              send(parent, {:vector_field_arrow_invalid, generation, point_index})
+          end
+        end)
+      end
     else
-      _ -> send(parent, {:vector_field_invalid, generation})
+      with {:ok, generator} <- CGA3Motor.interpolation_generator(transform),
+           {:ok, motors} <- interpolated_motors(generator) do
+        points
+        |> Enum.with_index()
+        |> Enum.each(fn {point, point_index} ->
+          samples =
+            Enum.reduce_while(motors, {:ok, []}, fn motor, {:ok, samples} ->
+              case point |> CGA3.transform(motor) |> finite_point_coordinates() do
+                {x, y, z} -> {:cont, {:ok, [{x, y, z} | samples]}}
+                nil -> {:halt, :invalid}
+              end
+            end)
+
+          case samples do
+            {:ok, samples} ->
+              send(parent, {:vector_field_arrow, generation, point_index, Enum.reverse(samples)})
+
+            :invalid ->
+              send(parent, {:vector_field_arrow_invalid, generation, point_index})
+          end
+        end)
+      else
+        _ -> send(parent, {:vector_field_invalid, generation})
+      end
     end
 
     send(parent, {:vector_field_done, generation})
@@ -1316,6 +1347,37 @@ defmodule GeomextricWeb.CGA3Live do
     end
   end
 
+  defp degenerate_ellipse_line(ellipse) do
+    radius_a = fr(ellipse.radius_a)
+    radius_b = fr(ellipse.radius_b)
+    center_x = fr(ellipse.center_x)
+    center_y = fr(ellipse.center_y)
+
+    {radius, angle} =
+      cond do
+        radius_a > 0.0 and radius_b <= 0.0 ->
+          {radius_a, ellipse.angle}
+
+        radius_b > 0.0 and radius_a <= 0.0 ->
+          {radius_b, ellipse.angle + :math.pi() / 2}
+
+        true ->
+          {0.0, ellipse.angle}
+      end
+
+    if radius > 0.0 do
+      %{
+        x1: center_x - radius,
+        y1: center_y,
+        x2: center_x + radius,
+        y2: center_y,
+        center_x: center_x,
+        center_y: center_y,
+        angle: fr(angle * 180 / :math.pi())
+      }
+    end
+  end
+
   defp circle_geometry(camera, circle) do
     case CGA3.circle_parameters(circle) do
       {:circle, {:real, center, radius, normal}} ->
@@ -1338,7 +1400,12 @@ defmodule GeomextricWeb.CGA3Live do
         case {projected, project(camera, PGA3.point(x, y, z))} do
           {[{x1, y1, _}, {x2, y2, _}, {x3, y3, _}, {x4, y4, _}], {_cx, _cy, depth}} ->
             ellipse = quad_to_ellipse({x1, y1}, {x2, y2}, {x3, y3}, {x4, y4})
-            %{ellipse: ellipse, depth: depth}
+
+            %{
+              ellipse: ellipse,
+              ellipse_line: degenerate_ellipse_line(ellipse),
+              depth: depth
+            }
 
           {points, {_cx, _cy, depth}} when length(points) >= 3 ->
             %{polygon: points, depth: depth}
@@ -2676,8 +2743,21 @@ defmodule GeomextricWeb.CGA3Live do
                   vector-effect="non-scaling-stroke"
                   class="scene-circle"
                 />
+                <line
+                  :if={Map.get(object, :ellipse_line)}
+                  x1={object.ellipse_line.x1}
+                  y1={object.ellipse_line.y1}
+                  x2={object.ellipse_line.x2}
+                  y2={object.ellipse_line.y2}
+                  transform={"rotate(#{object.ellipse_line.angle} #{object.ellipse_line.center_x} #{object.ellipse_line.center_y})"}
+                  fill="none"
+                  stroke={object.color}
+                  stroke-width="2"
+                  vector-effect="non-scaling-stroke"
+                  class="scene-circle"
+                />
                 <ellipse
-                  :if={Map.has_key?(object, :ellipse)}
+                  :if={Map.has_key?(object, :ellipse) && is_nil(object.ellipse_line)}
                   cx={fr(object.ellipse.center_x)}
                   cy={fr(object.ellipse.center_y)}
                   rx={fr(object.ellipse.radius_a)}
