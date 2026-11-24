@@ -4,11 +4,6 @@ defmodule GeomextricWeb.CGA3LiveTest do
   import Phoenix.LiveViewTest
 
   alias Galixir.Algebras.CGA3
-  alias GeomextricWeb.CGA3Motor
-
-  import GeomextricWeb.CGA3Motor
-
-  doctest GeomextricWeb.CGA3Motor
 
   test "interpolates a two-plane motor with a translated rotation" do
     motor =
@@ -20,23 +15,32 @@ defmodule GeomextricWeb.CGA3LiveTest do
         e3m: -1.3
       )
 
-    assert {:error, :outside_convergence_domain} = CGA3.log(motor)
-    assert {:ok, generator} = CGA3Motor.interpolation_generator(motor)
-    assert %CGA3{} = CGA3Motor.exp(CGA3.scale(0.1, generator))
+    assert {:ok, generator} = CGA3.log(motor)
+    assert %CGA3{} = CGA3.exp(CGA3.scale(0.1, generator))
   end
 
   test "interpolates the translation of a half-turn screw motor" do
     motor = CGA3.new(e13: -1.0, e123p: -1.3, e123m: -1.3)
 
-    assert CGA3Motor.motor?(motor)
-    assert {:error, :outside_convergence_domain} = CGA3.log(motor)
+    assert {:ok, generator} = CGA3.log(motor)
+    halfway_motor = CGA3.exp(CGA3.scale(0.5, generator))
 
-    assert {x, y, z} = CGA3Motor.interpolate_point(motor, {0.0, 0.0, 0.0}, 0.5)
+    assert {x, y, z} =
+             CGA3.point(0.0, 0.0, 0.0)
+             |> CGA3.transform(halfway_motor)
+             |> CGA3.point_coordinates()
+
     assert_in_delta x, 0.0, 1.0e-6
     assert_in_delta y, 1.3, 1.0e-6
     assert_in_delta z, 0.0, 1.0e-6
 
-    assert {x, y, z} = CGA3Motor.interpolate_point(motor, {0.0, 0.0, 0.0}, 1.0)
+    endpoint_motor = CGA3.exp(generator)
+
+    assert {x, y, z} =
+             CGA3.point(0.0, 0.0, 0.0)
+             |> CGA3.transform(endpoint_motor)
+             |> CGA3.point_coordinates()
+
     assert_in_delta x, 0.0, 1.0e-6
     assert_in_delta y, 2.6, 1.0e-6
     assert_in_delta z, 0.0, 1.0e-6
@@ -48,20 +52,15 @@ defmodule GeomextricWeb.CGA3LiveTest do
       |> CGA3.transform(motor)
       |> CGA3.point_coordinates()
 
-    actual = CGA3Motor.interpolate_point(motor, point, 1.0)
+    actual =
+      CGA3.point(elem(point, 0), elem(point, 1), elem(point, 2))
+      |> CGA3.transform(endpoint_motor)
+      |> CGA3.point_coordinates()
 
     Enum.zip(Tuple.to_list(expected), Tuple.to_list(actual))
     |> Enum.each(fn {expected_coordinate, actual_coordinate} ->
       assert_in_delta actual_coordinate, expected_coordinate, 1.0e-6
     end)
-  end
-
-  test "falls back to the multivector when a motor logarithm is unavailable" do
-    motor = CGA3.new(scalar: -1.0)
-
-    assert CGA3Motor.motor?(motor)
-    assert {:error, :outside_convergence_domain} = CGA3.log(motor)
-    assert {:ok, ^motor} = CGA3Motor.interpolation_generator(motor)
   end
 
   test "uses an arbitrary multivector as its flow generator when it is not a motor" do
@@ -73,15 +72,14 @@ defmodule GeomextricWeb.CGA3LiveTest do
         e13m: 1.25
       )
 
-    assert {:ok, ^transform} = CGA3Motor.interpolation_generator(transform)
-    assert %CGA3{} = CGA3Motor.exp(CGA3.scale(0.5, transform))
+    assert %CGA3{} = CGA3.exp(CGA3.scale(0.5, transform))
   end
 
   test "computes a screw generator for a half-turn with translation along its axis" do
     motor = CGA3.new(e23: -1.0, e123p: -1.0, e123m: -1.0)
 
-    assert {:ok, generator} = CGA3Motor.interpolation_generator(motor)
-    halfway_motor = CGA3Motor.exp(CGA3.scale(0.5, generator))
+    assert {:ok, generator} = CGA3.log(motor)
+    halfway_motor = CGA3.exp(CGA3.scale(0.5, generator))
 
     {x, y, z} =
       CGA3.point(0, 0, 0)
@@ -98,8 +96,7 @@ defmodule GeomextricWeb.CGA3LiveTest do
     circle = CGA3.new(e13p: 2.38, e13m: 3.38)
 
     for transform <- [point_pair, circle] do
-      assert {:ok, ^transform} = CGA3Motor.interpolation_generator(transform)
-      intermediate = CGA3Motor.exp(CGA3.scale(0.5, transform))
+      intermediate = CGA3.exp(CGA3.scale(0.5, transform))
 
       coordinates =
         CGA3.point(1, 2, 3)

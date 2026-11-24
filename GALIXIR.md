@@ -1,33 +1,26 @@
-# Galixir TODO: clean exponential, logarithm, and motor interpolation
+# Galixir TODO: validate and unify exp/log across algebras
 
-This note is for the agent working on Galixir. The goal is to make Geomextric's vector-field interpolation correct without application-local coordinate-space workarounds.
+This note tracks follow-up work for the Galixir agent after the `0.35.0-rc4` upgrade. Geomextric now delegates CGA3 motor interpolation to Galixir's `CGA3.log/1` and `CGA3.exp/1`; the application-local `GeomextricWeb.CGA3Motor` module and its coordinate-space SE(3) implementation have been removed.
 
-## Current problem
+## Verified in Geomextric against Galixir 0.35.0-rc4
 
-Galixir currently provides generated generic `exp/1` and `log/1` operations for multivectors:
-
-- `exp/1` uses a scaled Taylor series and repeated squaring.
-- `log/1` uses the Mercator series around the identity and intentionally returns `{:error, :outside_convergence_domain}` outside its supported local domain.
-
-That generic logarithm contract is reasonable, but it is not enough to interpolate finite rigid motors. In particular, valid motors can be far outside the local log domain, and repeated Newton square roots are not a reliable universal bridge. In Geomextric, the motor
+For the half-turn screw motor
 
 ```elixir
 CGA3.new(e13: -1.0, e123p: -1.3, e123m: -1.3)
 ```
 
-is a valid half-turn screw motion: it sends the origin to approximately `{0.0, 2.6, 0.0}`. Galixir's `CGA3.log/1` returns `{:error, :outside_convergence_domain}` for it. The app previously attempted to use the motor itself as a generator; that rotated points but did not interpolate the translation. The temporary application-side workaround extracts a 3D rigid transform and interpolates it with matrix/vector formulas. That works for the tested screw but is precisely the code we want to remove from Geomextric.
+`CGA3.log/1` now succeeds. `CGA3.exp(t * log(motor))` moves the origin to approximately `{0.0, 1.3, 0.0}` at `t = 0.5` and `{0.0, 2.6, 0.0}` at `t = 1`. Geomextric's vector-field path now uses this generic library exp/log flow for motors. It still uses the scene multivector itself as a generator for non-motor transforms, which is an intentional separate behavior.
 
-## Desired API direction
+This resolves the reported CGA3 screw interpolation failure for the tested motor. The remaining Galixir work below is broader correctness/API validation across the requested algebras—not a blocker for this Geomextric change. Keep the generic `log/1` contract explicit about its supported domain and tagged failures; do not regress the newly supported motor case.
 
-Keep generic multivector operations distinct from motor operations:
+## Remaining API and correctness work
 
-1. Keep `exp/1` as the general multivector exponential.
-2. Keep `log/1` as a documented real, principal/local logarithm with explicit tagged errors when unsupported. Do not claim that every multivector—or every motor—has a unique real logarithm.
-3. Add a motor-aware operation for supported algebras, preferably a clear interpolation API such as `interpolate_motor/3`, or a separately named motor logarithm such as `motor_log/1` plus `exp/1`.
-4. Make the returned interpolation satisfy, for `t` in `[0, 1]`, that the intermediate motor is a valid motor, starts at the identity, varies continuously, and at `t = 1` acts the same as the target motor under sandwich action. Motor signs may be equivalent under sandwich action; document this explicitly.
-5. Define the branch choice for ambiguous rotations (especially exact half-turns) and use the same convention across supported algebras.
-
-Prefer keeping the app contract simple: Geomextric should be able to ask Galixir for the intermediate motor at each sample and apply it to points. It should not decompose motors into coordinate matrices, recover a screw axis, or duplicate cross/dot product implementations.
+1. Keep `exp/1` as the general multivector exponential and `log/1` as a documented real logarithm with explicit tagged failures where no supported branch is produced. Do not claim that every multivector has a unique real logarithm.
+2. Confirm whether `log/1` is intended to support all finite rigid motors in each algebra or only a documented subset. In particular, document the branch convention for exact half-turns and equivalent motor signs.
+3. If motor interpolation requires algebra-specific semantics that generic `log/1` cannot promise, add a clearly named motor API rather than weakening the generic logarithm's contract.
+4. Keep the public convention consistent: for a supported motor `m`, the intermediate `exp(t * log(m))` should start at the identity, vary continuously for `t` in `[0, 1]`, and act like `m` at `t = 1` under sandwich action (including the documented sign equivalence).
+5. Do not ask application code to extract rotation matrices, screw axes, or coordinate-space cross/dot products.
 
 ## Algebra scope
 

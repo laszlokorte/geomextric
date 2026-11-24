@@ -3,7 +3,6 @@ defmodule GeomextricWeb.CGA3Live do
 
   alias Galixir.Algebras.CGA3
   alias Galixir.Algebras.PGA3
-  alias GeomextricWeb.CGA3Motor
 
   import GeomextricWeb.Geometry,
     only: [
@@ -201,60 +200,29 @@ defmodule GeomextricWeb.CGA3Live do
     Process.flag(:priority, :low)
     Process.sleep(@vector_field_debounce_ms)
 
-    if CGA3Motor.motor?(transform) do
-      if CGA3.zero?(CGA3.sub(transform, CGA3.one())) do
-        send(parent, {:vector_field_invalid, generation})
-      else
-        points
-        |> Enum.with_index()
-        |> Enum.each(fn {point, point_index} ->
-          samples =
-            case finite_point_coordinates(point) do
-              {x, y, z} ->
-                {:ok,
-                 for(
-                   step <- 0..10,
-                   do: CGA3Motor.interpolate_point(transform, {x, y, z}, step / 10)
-                 )}
-
-              nil ->
-                :invalid
+    with {:ok, generator} <- interpolation_generator(transform),
+         {:ok, motors} <- interpolated_motors(generator) do
+      points
+      |> Enum.with_index()
+      |> Enum.each(fn {point, point_index} ->
+        samples =
+          Enum.reduce_while(motors, {:ok, []}, fn motor, {:ok, samples} ->
+            case point |> CGA3.transform(motor) |> finite_point_coordinates() do
+              {x, y, z} -> {:cont, {:ok, [{x, y, z} | samples]}}
+              nil -> {:halt, :invalid}
             end
+          end)
 
-          case samples do
-            {:ok, samples} ->
-              send(parent, {:vector_field_arrow, generation, point_index, samples})
+        case samples do
+          {:ok, samples} ->
+            send(parent, {:vector_field_arrow, generation, point_index, Enum.reverse(samples)})
 
-            :invalid ->
-              send(parent, {:vector_field_arrow_invalid, generation, point_index})
-          end
-        end)
-      end
+          :invalid ->
+            send(parent, {:vector_field_arrow_invalid, generation, point_index})
+        end
+      end)
     else
-      with {:ok, generator} <- CGA3Motor.interpolation_generator(transform),
-           {:ok, motors} <- interpolated_motors(generator) do
-        points
-        |> Enum.with_index()
-        |> Enum.each(fn {point, point_index} ->
-          samples =
-            Enum.reduce_while(motors, {:ok, []}, fn motor, {:ok, samples} ->
-              case point |> CGA3.transform(motor) |> finite_point_coordinates() do
-                {x, y, z} -> {:cont, {:ok, [{x, y, z} | samples]}}
-                nil -> {:halt, :invalid}
-              end
-            end)
-
-          case samples do
-            {:ok, samples} ->
-              send(parent, {:vector_field_arrow, generation, point_index, Enum.reverse(samples)})
-
-            :invalid ->
-              send(parent, {:vector_field_arrow_invalid, generation, point_index})
-          end
-        end)
-      else
-        _ -> send(parent, {:vector_field_invalid, generation})
-      end
+      _ -> send(parent, {:vector_field_invalid, generation})
     end
 
     send(parent, {:vector_field_done, generation})
@@ -360,15 +328,47 @@ defmodule GeomextricWeb.CGA3Live do
     end
   end
 
+  defp interpolation_generator(transform) do
+    cond do
+      CGA3.zero?(transform) ->
+        {:error, :zero_generator}
+
+      rigid_motor?(transform) ->
+        case CGA3.log(transform) do
+          {:ok, generator} ->
+            if CGA3.zero?(generator), do: {:error, :zero_generator}, else: {:ok, generator}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      true ->
+        {:ok, transform}
+    end
+  end
+
   defp interpolated_motors(generator) do
-    Enum.reduce_while(0..10, {:ok, []}, fn step, {:ok, motors} ->
-      case CGA3Motor.exp(CGA3.scale(-step / 5 / :math.pi(), generator)) do
-        motor -> {:cont, {:ok, [motor | motors]}}
-      end
-    end)
-    |> case do
-      {:ok, motors} -> {:ok, Enum.reverse(motors)}
-      :error -> :error
+    {:ok, for(step <- 0..10, do: CGA3.exp(CGA3.scale(step / 10, generator)))}
+  end
+
+  defp rigid_motor?(motor) do
+    reverse = CGA3.reverse(motor)
+    infinity = CGA3.new(ep: 1.0, em: 1.0)
+
+    Enum.all?(CGA3.grades(motor), &(&1 in [0, 2, 4])) and
+      coefficient_norm(CGA3.sub(CGA3.gp(motor, reverse), CGA3.one())) < 1.0e-6 and
+      coefficient_norm(CGA3.sub(CGA3.gp(CGA3.gp(motor, infinity), reverse), infinity)) < 1.0e-6
+  end
+
+  defp coefficient_norm(%{data: coefficients}) when is_tuple(coefficients) do
+    values = Tuple.to_list(coefficients)
+    scale = Enum.reduce(values, 0.0, fn value, max -> max(abs(value), max) end)
+
+    if scale == 0.0 do
+      0.0
+    else
+      scale *
+        :math.sqrt(Enum.reduce(values, 0.0, fn value, sum -> sum + (value / scale) ** 2 end))
     end
   end
 
@@ -1824,8 +1824,15 @@ defmodule GeomextricWeb.CGA3Live do
 
     ~H"""
     <style :type={GeomextricWeb.ColocatedScopedCSS}>
-      .screen { position: absolute; inset: 0; }
-      .scene { position: absolute; inset: 0; touch-action: none; }
+      .screen {
+        position: absolute;
+        inset: 0;
+      }
+      .scene {
+        position: absolute;
+        inset: 0;
+        touch-action: none;
+      }
       .axis-indicator {
         position: fixed;
         z-index: 1000;
@@ -1833,60 +1840,83 @@ defmodule GeomextricWeb.CGA3Live do
         bottom: 1rem;
         width: 7.5rem;
         height: 7.5rem;
-        padding: .35rem;
+        padding: 0.35rem;
         pointer-events: none;
       }
 
-      .bar { z-index: 2; }
+      .bar {
+        z-index: 2;
+      }
       .toolbar {
-              position: fixed;
-              z-index: 1000;
-              top: 2em;
-              left: 0;
-              right: 1em;
-              margin: 1ex;
-              padding: 1ex;
-              display: flex;
-              flex-direction: row;
-              flex-wrap: wrap;
-              align-items: center;
-              gap: 1ex;
-              background: #0003;
-              border-radius: 1ex;
-            }
+        position: fixed;
+        z-index: 1000;
+        top: 2em;
+        left: 0;
+        right: 1em;
+        margin: 1ex;
+        padding: 1ex;
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 1ex;
+        background: #0003;
+        border-radius: 1ex;
+      }
 
       @keyframes vector-field-fade-in {
-        from { opacity: 0; }
-        to { opacity: 1; }
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
       }
       .vector-field-arrow {
-        animation: vector-field-fade-in .35s ease-out both;
+        animation: vector-field-fade-in 0.35s ease-out both;
       }
-      .toolbar input[type="checkbox"] { display: none; }
+      .toolbar input[type="checkbox"] {
+        display: none;
+      }
       .toolbar button {
         align-self: stretch;
         border: 0;
-        border-radius: .5ex;
-        padding: .5ex .75ex;
+        border-radius: 0.5ex;
+        padding: 0.5ex 0.75ex;
         color: #fff;
         background: #0008;
         cursor: pointer;
       }
-      .toolbar button:hover { background: #000c; }
-      .toolbar button:focus-visible { outline: 2px solid #fff; }
+      .toolbar button:hover {
+        background: #000c;
+      }
+      .toolbar button:focus-visible {
+        outline: 2px solid #fff;
+      }
 
       .toolbar fieldset {
         display: flex;
       }
-      .point-cloud-offsets legend { padding: 0 .25rem; font-size: .75rem; }
-      .point-cloud-offsets label { display: grid; gap: .2rem; font-size: .7rem; }
-      .point-cloud-offsets input { width: 100%; min-width: 0; margin: 0;  }
+      .point-cloud-offsets legend {
+        padding: 0 0.25rem;
+        font-size: 0.75rem;
+      }
+      .point-cloud-offsets label {
+        display: grid;
+        gap: 0.2rem;
+        font-size: 0.7rem;
+      }
+      .point-cloud-offsets input {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+      }
       .toolbar label:has(input[type="checkbox"]) {
         align-self: stretch;
         display: flex;
         align-items: center;
-        border-radius: .5ex;
-        padding: .5ex;
+        border-radius: 0.5ex;
+        padding: 0.5ex;
         margin: 0;
         background: #0001;
         user-select: none;
@@ -1897,166 +1927,346 @@ defmodule GeomextricWeb.CGA3Live do
         background: #000a;
         filter: saturate(100%);
       }
-      .toolbar label:has(input[type="checkbox"]:focus-visible) { outline: 2px solid #fff; }
-            .elements-panel {
-            display: grid;
-            grid-template-rows: auto 1fr auto;
-              position: fixed;
-              z-index: 1000;
-              left: 1rem;
-              bottom: 1rem;
-              width: min(21rem, calc(100vw - 2rem));
-              max-height: 70vh;
-              padding: .75rem;
-              color: #222;
-              background: #fffffff0;
-              border: 1px solid #0002;
-              border-radius: .75rem;
-              box-shadow: 0 .5rem 1.5rem #0002;
-            }
-            .elements-list {
-              height: 100%;
-              overflow: auto;
-              border-bottom: 1px solid #0002;
-              display: flex;
-              flex-direction: column;
-            }
-            .elements-list.empty {
-            border: none;
-            }
-            .elements-list.empty::after {
-              content: "None";
-              text-align: center;
-              justify-self: center;
-              color: #888;
-            }
-            .elements-panel h2 { margin: 0 0 .5rem; font-size: .95rem; }
-            .element-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .3rem 0; }
-            .element-actions { margin-top: .75rem; }
-            .element-side-actions { display: flex; align-items: center; gap: .2rem; margin-left: auto; }
-            .element-operations { display: flex; gap: .2rem; }
-            .element-operation {
-              border: 1px solid #0002;
-              border-radius: .3rem;
-              padding: .1rem .3rem;
-              color: #333;
-              background: #fff;
-              font-size: .65rem;
-              line-height: 1.2;
-              cursor: pointer;
-            }
-            .element-operation:hover { background: #f3f4f6; }
-                        .element-actions-label { display: block; margin-bottom: .25rem; font-size: .75rem; font-weight: 600; }
-                        .element-action-buttons { display: flex; flex-wrap: wrap; gap: .3rem; }
-                        .axis-add-group {
-                          position: relative;
-                          display: flex;
-                          min-width: 4.8rem;
-                          height: 1.65rem;
-                          overflow: hidden;
-                          border: 0;
-                          border-radius: .35rem;
-                          background: #1f2937;
-                        }
-                        .axis-add-label {
-                          z-index: 1;
-                          inset: 0;
-                          padding: 0 1ex 0 2ex;
-                          align-self: center;
-                          place-items: center;
-                          color: #fff;
-                          font-size: .7rem;
-                          font-weight: 600;
-                          pointer-events: none;
-                          transition: opacity .15s ease;
-                        }
+      .toolbar label:has(input[type="checkbox"]:focus-visible) {
+        outline: 2px solid #fff;
+      }
+      .elements-panel {
+        display: grid;
+        grid-template-rows: auto 1fr auto;
+        position: fixed;
+        z-index: 1000;
+        left: 1rem;
+        bottom: 1rem;
+        width: min(21rem, calc(100vw - 2rem));
+        max-height: 70vh;
+        padding: 0.75rem;
+        color: #222;
+        background: #fffffff0;
+        border: 1px solid #0002;
+        border-radius: 0.75rem;
+        box-shadow: 0 0.5rem 1.5rem #0002;
+      }
+      .elements-list {
+        height: 100%;
+        overflow: auto;
+        border-bottom: 1px solid #0002;
+        display: flex;
+        flex-direction: column;
+      }
+      .elements-list.empty {
+        border: none;
+      }
+      .elements-list.empty::after {
+        content: "None";
+        text-align: center;
+        justify-self: center;
+        color: #888;
+      }
+      .elements-panel h2 {
+        margin: 0 0 0.5rem;
+        font-size: 0.95rem;
+      }
+      .element-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.3rem 0;
+      }
+      .element-actions {
+        margin-top: 0.75rem;
+      }
+      .element-side-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.2rem;
+        margin-left: auto;
+      }
+      .element-operations {
+        display: flex;
+        gap: 0.2rem;
+      }
+      .element-operation {
+        border: 1px solid #0002;
+        border-radius: 0.3rem;
+        padding: 0.1rem 0.3rem;
+        color: #333;
+        background: #fff;
+        font-size: 0.65rem;
+        line-height: 1.2;
+        cursor: pointer;
+      }
+      .element-operation:hover {
+        background: #f3f4f6;
+      }
+      .element-actions-label {
+        display: block;
+        margin-bottom: 0.25rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+      }
+      .element-action-buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.3rem;
+      }
+      .axis-add-group {
+        position: relative;
+        display: flex;
+        min-width: 4.8rem;
+        height: 1.65rem;
+        overflow: hidden;
+        border: 0;
+        border-radius: 0.35rem;
+        background: #1f2937;
+      }
+      .axis-add-label {
+        z-index: 1;
+        inset: 0;
+        padding: 0 1ex 0 2ex;
+        align-self: center;
+        place-items: center;
+        color: #fff;
+        font-size: 0.7rem;
+        font-weight: 600;
+        pointer-events: none;
+        transition: opacity 0.15s ease;
+      }
 
-                        .axis-add-group.expanded .axis-add-label { opacity: 0; }
-                        .axis-add-options button {
-                          flex: 1;
-                          min-width: 1.45rem;
-                          padding: .15rem .25rem;
-                          border: 0;
-                          border-radius: 0;
-                          color: #fff;
-                          background: transparent;
-                          font-size: .7rem;
-                          cursor: pointer;
-                        }
-                        .axis-add-options button:hover,
-                        .axis-add-options button:focus-visible { color: #fff; background: #4b5563; outline: none; }
-                        .axis-add-options button:disabled { opacity: .45; cursor: not-allowed; }
-            .derived-results { margin-top: .75rem; }
-            .derived-result { padding-top: .5rem; }
-            .derived-result + .derived-result { margin-top: .25rem; border-top: 1px solid #0001; }
-            .derived-result-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: .4rem; }
-            .derived-result-title { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: .35rem; white-space: nowrap; }
-                        .derived-result-title strong { font-size: .8rem; }
-                        .derived-result-title label { display: flex; align-items: center; gap: .15rem; margin: 0; font-size: .65rem; cursor: pointer; }
-                        .derived-result-title label:has(input:disabled) { opacity: .45; cursor: not-allowed; }
-                        .derived-result-row form.render-result { grid-column: 4; grid-row: 1; }
-                        .derived-result-row form.transform-choice { grid-column: 3; grid-row: 1; }
-                        .derived-result-row .apply-result { grid-column: 5; grid-row: 1; }
-                        .derived-result-row .element-expression { grid-column: 2; grid-row: 1; }
-            .derived-result-row form, .derived-result-row label { margin: 0; }
-                        .apply-result { padding: .2rem .35rem; border: 1px solid #111827; border-radius: .3rem; color: #fff; background: #1f2937; font-size: .65rem; font-weight: 600; cursor: pointer; }
-                        .apply-result:hover { background: #111827; }
-            .derived-result-row label { display: flex; align-items: center; gap: .25rem; font-size: .7rem; white-space: nowrap; cursor: pointer; }
-            .derived-result-row label:has(input:disabled) { opacity: .45; cursor: not-allowed; }
-            .derived-result-row .element-expression { min-width: 0; margin: 0; padding: .3rem; font-size: .65rem; }
-            .element-actions button, .delete-element { border: 1px solid #0002; border-radius: .4rem; padding: .25rem .5rem; cursor: pointer; }
-            .element-actions .axis-add-options button { border: 0; border-radius: 0; padding: .15rem .25rem; }
-            .element-actions button:disabled { opacity: .45; cursor: not-allowed; }
-            .delete-element {
-              flex: none;
-              display: grid;
-              place-items: center;
-              margin: 0;
-              padding: .1rem .3rem;
-              color: #fff;
-              background: #7f1d1d;
-              border-color: #7f1d1d;
-              font-size: .65rem;
-              line-height: 1.2;
-            }
-            .delete-element:hover { background: #991b1b; }
-            .element-editor {
-              display: block;
-              margin: .35rem 0;
-              padding: .4rem .5rem;
-              border: 1px solid #0002;
-              border-radius: .45rem;
-              background: #ffffffb8;
-              accent-color: var(--element-color);
-              transition: border-color .15s ease, background-color .15s ease;
-            }
-            .element-editor:hover,
-            .element-editor:focus-within { border-color: color-mix(in srgb, var(--element-color) 45%, #0002); background: #fff; }
-            .element-editor[open] { border-color: color-mix(in srgb, var(--element-color) 35%, #0002); background: #fff; }
+      .axis-add-group.expanded .axis-add-label {
+        opacity: 0;
+      }
+      .axis-add-options button {
+        flex: 1;
+        min-width: 1.45rem;
+        padding: 0.15rem 0.25rem;
+        border: 0;
+        border-radius: 0;
+        color: #fff;
+        background: transparent;
+        font-size: 0.7rem;
+        cursor: pointer;
+      }
+      .axis-add-options button:hover,
+      .axis-add-options button:focus-visible {
+        color: #fff;
+        background: #4b5563;
+        outline: none;
+      }
+      .axis-add-options button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .derived-results {
+        margin-top: 0.75rem;
+      }
+      .derived-result {
+        padding-top: 0.5rem;
+      }
+      .derived-result + .derived-result {
+        margin-top: 0.25rem;
+        border-top: 1px solid #0001;
+      }
+      .derived-result-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .derived-result-title {
+        grid-column: 1;
+        grid-row: 1;
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        white-space: nowrap;
+      }
+      .derived-result-title strong {
+        font-size: 0.8rem;
+      }
+      .derived-result-title label {
+        display: flex;
+        align-items: center;
+        gap: 0.15rem;
+        margin: 0;
+        font-size: 0.65rem;
+        cursor: pointer;
+      }
+      .derived-result-title label:has(input:disabled) {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .derived-result-row form.render-result {
+        grid-column: 4;
+        grid-row: 1;
+      }
+      .derived-result-row form.transform-choice {
+        grid-column: 3;
+        grid-row: 1;
+      }
+      .derived-result-row .apply-result {
+        grid-column: 5;
+        grid-row: 1;
+      }
+      .derived-result-row .element-expression {
+        grid-column: 2;
+        grid-row: 1;
+      }
+      .derived-result-row form,
+      .derived-result-row label {
+        margin: 0;
+      }
+      .apply-result {
+        padding: 0.2rem 0.35rem;
+        border: 1px solid #111827;
+        border-radius: 0.3rem;
+        color: #fff;
+        background: #1f2937;
+        font-size: 0.65rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .apply-result:hover {
+        background: #111827;
+      }
+      .derived-result-row label {
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: 0.7rem;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .derived-result-row label:has(input:disabled) {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .derived-result-row .element-expression {
+        min-width: 0;
+        margin: 0;
+        padding: 0.3rem;
+        font-size: 0.65rem;
+      }
+      .element-actions button,
+      .delete-element {
+        border: 1px solid #0002;
+        border-radius: 0.4rem;
+        padding: 0.25rem 0.5rem;
+        cursor: pointer;
+      }
+      .element-actions .axis-add-options button {
+        border: 0;
+        border-radius: 0;
+        padding: 0.15rem 0.25rem;
+      }
+      .element-actions button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .delete-element {
+        flex: none;
+        display: grid;
+        place-items: center;
+        margin: 0;
+        padding: 0.1rem 0.3rem;
+        color: #fff;
+        background: #7f1d1d;
+        border-color: #7f1d1d;
+        font-size: 0.65rem;
+        line-height: 1.2;
+      }
+      .delete-element:hover {
+        background: #991b1b;
+      }
+      .element-editor {
+        display: block;
+        margin: 0.35rem 0;
+        padding: 0.4rem 0.5rem;
+        border: 1px solid #0002;
+        border-radius: 0.45rem;
+        background: #ffffffb8;
+        accent-color: var(--element-color);
+        transition:
+          border-color 0.15s ease,
+          background-color 0.15s ease;
+      }
+      .element-editor:hover,
+      .element-editor:focus-within {
+        border-color: color-mix(in srgb, var(--element-color) 45%, #0002);
+        background: #fff;
+      }
+      .element-editor[open] {
+        border-color: color-mix(in srgb, var(--element-color) 35%, #0002);
+        background: #fff;
+      }
 
-            .element-disclosure { width: 100%; min-width: 0; }
-            .element-editor summary { display: flex; align-items: center; gap: .35rem; color: var(--element-color); cursor: pointer; white-space: nowrap; }
-            .element-summary-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-            .element-expression {
-              display: block;
-              width: 100%;
-              box-sizing: border-box;
-              margin: .35rem 0 .5rem;
-              padding: .35rem .45rem;
-              border: 1px solid #0002;
-              border-radius: .35rem;
-              color: #555;
-              background: #f7f7f7;
-              font: .68rem ui-monospace, SFMono-Regular, monospace;
-              white-space: nowrap;
-              overflow: hidden;
-              text-overflow: ellipsis;
-            }
-            .element-row + .element-row { border-top: 1px solid #0001; }
-            .element-row input[type="color"] { width: 2.5rem; height: 2rem; padding: 0; border: 0; background: transparent; cursor: pointer; }
-            .element-controls { display: grid; grid-template-columns: minmax(0, 1fr); box-sizing: border-box; gap: .35rem; padding: .5rem 0; }
-            .element-control { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; gap: .5rem; font-size: .8rem; }
-            .element-control input { display: block; width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
+      .element-disclosure {
+        width: 100%;
+        min-width: 0;
+      }
+      .element-editor summary {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        color: var(--element-color);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .element-summary-label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .element-expression {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0.35rem 0 0.5rem;
+        padding: 0.35rem 0.45rem;
+        border: 1px solid #0002;
+        border-radius: 0.35rem;
+        color: #555;
+        background: #f7f7f7;
+        font:
+          0.68rem ui-monospace,
+          SFMono-Regular,
+          monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .element-row + .element-row {
+        border-top: 1px solid #0001;
+      }
+      .element-row input[type="color"] {
+        width: 2.5rem;
+        height: 2rem;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        cursor: pointer;
+      }
+      .element-controls {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        box-sizing: border-box;
+        gap: 0.35rem;
+        padding: 0.5rem 0;
+      }
+      .element-control {
+        display: grid;
+        grid-template-columns: 6rem minmax(0, 1fr);
+        align-items: center;
+        gap: 0.5rem;
+        font-size: 0.8rem;
+      }
+      .element-control input {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
+        margin: 0;
+      }
     </style>
     <div class="screen">
       <div class="bar">
@@ -2958,33 +3168,47 @@ defmodule GeomextricWeb.CGA3Live do
       export default {
         mounted() {
           let lastX, lastY;
-          this.el.addEventListener("pointerdown", event => {
-            if (event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
+          this.el.addEventListener("pointerdown", (event) => {
+            if (
+              event.isPrimary &&
+              (event.pointerType !== "mouse" || event.button === 0)
+            ) {
               this.el.setPointerCapture(event.pointerId);
               lastX = event.clientX;
               lastY = event.clientY;
             }
           });
-          this.el.addEventListener("pointermove", event => {
+          this.el.addEventListener("pointermove", (event) => {
             if (!this.el.hasPointerCapture(event.pointerId)) return;
             const dx = event.clientX - lastX;
             const dy = event.clientY - lastY;
             lastX = event.clientX;
             lastY = event.clientY;
-            this.pushEvent("rot", {h: (dx / window.innerWidth * 20).toFixed(3), v: (dy / window.innerHeight * 20).toFixed(3)});
+            this.pushEvent("rot", {
+              h: ((dx / window.innerWidth) * 20).toFixed(3),
+              v: ((dy / window.innerHeight) * 20).toFixed(3),
+            });
           });
-          this.el.addEventListener("wheel", event => {
-            event.preventDefault();
-            this.pushEvent("zoom_by", {value: (event.deltaY / window.innerHeight * 2).toFixed(3)});
-          }, {passive: false});
-        }
+          this.el.addEventListener(
+            "wheel",
+            (event) => {
+              event.preventDefault();
+              this.pushEvent("zoom_by", {
+                value: ((event.deltaY / window.innerHeight) * 2).toFixed(3),
+              });
+            },
+            { passive: false },
+          );
+        },
       };
     </script>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Zoom">
       export default {
         mounted() {
-          this.el.addEventListener("input", event => this.pushEvent("zoom", {value: event.target.value}));
-        }
+          this.el.addEventListener("input", (event) =>
+            this.pushEvent("zoom", { value: event.target.value }),
+          );
+        },
       };
     </script>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ExportSvg">
@@ -2997,9 +3221,12 @@ defmodule GeomextricWeb.CGA3Live do
             const exported = svg.cloneNode(true);
             exported.setAttribute("xmlns", "http://www.w3.org/2000/svg");
             exported.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
-            [exported, ...exported.querySelectorAll("*")].forEach(element => {
+            [exported, ...exported.querySelectorAll("*")].forEach((element) => {
               for (const attribute of [...element.attributes]) {
-                if (attribute.name.startsWith("phx-") || attribute.name.startsWith("data-phx-")) {
+                if (
+                  attribute.name.startsWith("phx-") ||
+                  attribute.name.startsWith("data-phx-")
+                ) {
                   element.removeAttribute(attribute.name);
                 }
               }
@@ -3007,7 +3234,10 @@ defmodule GeomextricWeb.CGA3Live do
 
             const markup = new XMLSerializer().serializeToString(exported);
             const file = new Blob(
-              [`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n`, markup],
+              [
+                `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n`,
+                markup,
+              ],
               { type: "image/svg+xml;charset=utf-8" },
             );
             const url = URL.createObjectURL(file);
@@ -3018,7 +3248,7 @@ defmodule GeomextricWeb.CGA3Live do
             link.click();
             URL.revokeObjectURL(url);
           });
-        }
+        },
       };
     </script>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ElementPanels">
@@ -3026,8 +3256,8 @@ defmodule GeomextricWeb.CGA3Live do
         beforeUpdate() {
           this.openPanelIds = new Set(
             [...this.el.querySelectorAll("details")]
-              .filter(panel => panel.open)
-              .map(panel => panel.id),
+              .filter((panel) => panel.open)
+              .map((panel) => panel.id),
           );
         },
         updated() {

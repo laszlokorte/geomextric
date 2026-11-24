@@ -453,10 +453,15 @@ defmodule Geomextric.Bodies do
   end
 
   def pow(motor, t) do
-    motor
-    |> PGA3.log()
-    |> PGA3.scale(t)
-    |> PGA3.exp()
+    case PGA3.log(motor) do
+      {:ok, generator} ->
+        generator
+        |> PGA3.scale(t)
+        |> PGA3.exp()
+
+      {:error, reason} ->
+        raise ArgumentError, "cannot interpolate PGA3 motor: #{inspect(reason)}"
+    end
   end
 
   def sweep(profile, segments, transform) do
