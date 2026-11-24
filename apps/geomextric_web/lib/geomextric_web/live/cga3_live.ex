@@ -58,6 +58,7 @@ defmodule GeomextricWeb.CGA3Live do
        show_point_cloud: false,
        show_vector_field: false,
        show_scene_elements: true,
+       show_origin_fade: true,
        show_sum_all: false,
        show_meet_all: true,
        show_gp_all: false,
@@ -552,6 +553,10 @@ defmodule GeomextricWeb.CGA3Live do
 
   def handle_event("toggle_scene_elements", %{"scene_elements" => value}, socket) do
     {:noreply, assign(socket, :show_scene_elements, value == "on")}
+  end
+
+  def handle_event("toggle_origin_fade", %{"origin_fade" => value}, socket) do
+    {:noreply, assign(socket, :show_origin_fade, value == "on")}
   end
 
   def handle_event("apply_sum_all", %{}, socket) do
@@ -1603,6 +1608,24 @@ defmodule GeomextricWeb.CGA3Live do
     end
   end
 
+  defp origin_fade(camera, [grid | _]) do
+    case project(camera, PGA3.point(0, 0, 0)) do
+      {cx, cy, _depth} ->
+        radius =
+          grid.cells
+          |> List.flatten()
+          |> Enum.map(fn {x, y, _depth} -> :math.sqrt((x - cx) ** 2 + (y - cy) ** 2) end)
+          |> Enum.max(fn -> 48.0 end)
+
+        %{cx: cx, cy: cy, radius: max(radius * 1.25, 1.0)}
+
+      nil ->
+        %{cx: 0.0, cy: 0.0, radius: 60.0}
+    end
+  end
+
+  defp origin_fade(_camera, _ground_grid), do: %{cx: 0.0, cy: 0.0, radius: 60.0}
+
   defp point_on_plane({x, y, z}, {ux, uy, uz}, {vx, vy, vz}, a, b),
     do: {x + a * ux + b * vx, y + a * uy + b * vy, z + a * uz + b * vz}
 
@@ -1735,6 +1758,7 @@ defmodule GeomextricWeb.CGA3Live do
       classify_elements([{CGA3.plane({0, 0, 1}, 0), "#64748b"}], camera)
       |> Enum.map(fn grid -> %{grid | id: "ground-grid", fill: nil} end)
 
+    origin_fade = origin_fade(camera, ground_grid)
     sum_result = sum_all(assigns.elements)
     meet_result = meet_all(assigns.elements)
     gp_result = gp_all(assigns.elements)
@@ -1804,6 +1828,7 @@ defmodule GeomextricWeb.CGA3Live do
         camera_transform: camera,
         global_axes: global_axis_directions(camera),
         ground_grid: ground_grid,
+        origin_fade: origin_fade,
         scene_elements: elements ++ sum_elements ++ meet_elements ++ gp_elements,
         sum_expression: inspect(sum_result, limit: :infinity),
         meet_expression: inspect(meet_result, limit: :infinity),
@@ -2737,6 +2762,18 @@ defmodule GeomextricWeb.CGA3Live do
             /> Scene elements
           </label>
         </form>
+        <form id="cga3-origin-fade-visibility" phx-change="toggle_origin_fade">
+          <input type="hidden" name="origin_fade" value="off" />
+          <label for="cga3-show-origin-fade">
+            <input
+              id="cga3-show-origin-fade"
+              name="origin_fade"
+              type="checkbox"
+              value="on"
+              checked={@show_origin_fade}
+            /> Fade beyond grid
+          </label>
+        </form>
 
         <%= if @show_point_cloud do %>
           <form id="cga3-point-cloud-offset" phx-change="change_point_cloud_offset">
@@ -2778,6 +2815,34 @@ defmodule GeomextricWeb.CGA3Live do
         phx-hook=".Orb"
       >
         <defs>
+          <radialGradient
+            id="cga3-origin-fade-gradient"
+            gradientUnits="userSpaceOnUse"
+            cx={fr(@origin_fade.cx)}
+            cy={fr(@origin_fade.cy)}
+            r={fr(@origin_fade.radius)}
+          >
+            <stop offset="0%" stop-color="#fff" />
+            <stop offset="72%" stop-color="#fff" />
+            <stop offset="100%" stop-color="#fff" stop-opacity="0" />
+          </radialGradient>
+          <mask
+            id="cga3-origin-fade"
+            maskUnits="userSpaceOnUse"
+            maskContentUnits="userSpaceOnUse"
+            x="-100"
+            y="-100"
+            width="200"
+            height="200"
+          >
+            <rect
+              x="-100"
+              y="-100"
+              width="200"
+              height="200"
+              fill="url(#cga3-origin-fade-gradient)"
+            />
+          </mask>
           <marker
             :for={arrow <- @projected_vector_field}
             id={arrow.marker_id}
@@ -2806,312 +2871,320 @@ defmodule GeomextricWeb.CGA3Live do
           </marker>
         </defs>
         <rect x="-100" y="-100" width="200" height="200" fill="#fff" pointer-events="none" />
-        <g :for={grid <- @ground_grid} id="cga3-ground-grid" stroke={grid.color} opacity="0.16">
-          <polygon
-            :for={points <- grid.cells}
-            points={points |> Enum.map(fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end) |> Enum.join(" ")}
-            fill="none"
-            stroke-width="0.55"
-            vector-effect="non-scaling-stroke"
-            class="ground-grid-cell"
-          />
-        </g>
-        <g
-          id="scene-elements"
-          display={if(@show_scene_elements, do: "inline", else: "none")}
-        >
-          <g :for={object <- @scene_elements} id={"scene-object-#{object.id}"} stroke={object.color}>
-            <%= cond do %>
-              <% object.type == :plane -> %>
-                <polygon
-                  :if={object.fill}
-                  points={
-                    object.fill |> Enum.map(fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end) |> Enum.join(" ")
-                  }
-                  fill={object.color}
-                  stroke="none"
-                  opacity="0.1"
-                  class="plane-fill"
-                />
-                <polygon
-                  :for={points <- object.cells}
-                  points={
-                    points |> Enum.map(fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end) |> Enum.join(" ")
-                  }
-                  fill="none"
-                  stroke-width="0.7"
-                  vector-effect="non-scaling-stroke"
-                  class="grid-cell"
-                />
-              <% object.type == :sphere -> %>
-                <polygon
-                  :if={object.fill && Map.has_key?(object.fill, :points)}
-                  points={
-                    Enum.map_join(object.fill.points, " ", fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)
-                  }
-                  fill={object.color}
-                  stroke="none"
-                  opacity={if(object.imaginary, do: "0.035", else: "0.12")}
-                  class={["sphere-fill", object.imaginary && "sphere-fill-imaginary"]}
-                />
-                <ellipse
-                  :if={object.fill && !Map.has_key?(object.fill, :points)}
-                  cx={fr(object.fill.center_x)}
-                  cy={fr(object.fill.center_y)}
-                  rx={fr(object.fill.radius_a)}
-                  ry={fr(object.fill.radius_b)}
-                  transform={"rotate(#{fr(object.fill.angle * 180 / :math.pi())} #{fr(object.fill.center_x)} #{fr(object.fill.center_y)})"}
-                  fill={object.color}
-                  stroke="none"
-                  opacity={if(object.imaginary, do: "0.035", else: "0.12")}
-                  class={["sphere-fill", object.imaginary && "sphere-fill-imaginary"]}
-                />
-                <circle
-                  :if={object.tangent}
-                  cx={fr(elem(object.tangent, 0))}
-                  cy={fr(elem(object.tangent, 1))}
-                  r="2"
-                  fill={object.color}
-                  stroke="none"
-                  class="sphere-tangent"
-                />
-                <polygon
-                  :for={ellipse <- object.ellipses}
-                  :if={Map.has_key?(ellipse, :points)}
-                  points={Enum.map_join(ellipse.points, " ", fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)}
-                  fill="none"
-                  stroke-width={if(ellipse.secondary, do: "1", else: "2")}
-                  opacity={if(ellipse.secondary, do: "0.72")}
-                  stroke-dasharray={if(object.imaginary, do: "5 3")}
-                  vector-effect="non-scaling-stroke"
-                  class={[
-                    "sphere-ring",
-                    ellipse.secondary && "sphere-ring-secondary",
-                    object.imaginary && "sphere-ring-imaginary"
-                  ]}
-                />
-                <line
-                  :for={ellipse <- object.ellipses}
-                  :if={
-                    !Map.has_key?(ellipse, :points) && fr(ellipse.radius_b) <= 0.0 &&
-                      fr(ellipse.radius_a) > 0.0
-                  }
-                  x1={fr(ellipse.center_x) - fr(ellipse.radius_a)}
-                  y1={fr(ellipse.center_y)}
-                  x2={fr(ellipse.center_x) + fr(ellipse.radius_a)}
-                  y2={fr(ellipse.center_y)}
-                  transform={"rotate(#{fr(ellipse.angle * 180 / :math.pi())} #{fr(ellipse.center_x)} #{fr(ellipse.center_y)})"}
-                  fill="none"
-                  stroke-width={if(ellipse.secondary, do: "1", else: "2")}
-                  opacity={if(ellipse.secondary, do: "0.72")}
-                  stroke-dasharray={if(object.imaginary, do: "5 3")}
-                  vector-effect="non-scaling-stroke"
-                  class={[
-                    "sphere-ring",
-                    ellipse.secondary && "sphere-ring-secondary",
-                    object.imaginary && "sphere-ring-imaginary"
-                  ]}
-                />
-                <ellipse
-                  :for={ellipse <- object.ellipses}
-                  :if={
-                    !Map.has_key?(ellipse, :points) && fr(ellipse.radius_b) > 0.0 &&
-                      fr(ellipse.radius_a) > 0.0
-                  }
-                  cx={fr(ellipse.center_x)}
-                  cy={fr(ellipse.center_y)}
-                  rx={fr(ellipse.radius_a)}
-                  ry={fr(ellipse.radius_b)}
-                  transform={"rotate(#{fr(ellipse.angle * 180 / :math.pi())} #{fr(ellipse.center_x)} #{fr(ellipse.center_y)})"}
-                  fill="none"
-                  stroke-width={if(ellipse.secondary, do: "1", else: "2")}
-                  opacity={if(ellipse.secondary, do: "0.72")}
-                  stroke-dasharray={if(object.imaginary, do: "5 3")}
-                  vector-effect="non-scaling-stroke"
-                  class={[
-                    "sphere-ring",
-                    ellipse.secondary && "sphere-ring-secondary",
-                    object.imaginary && "sphere-ring-imaginary"
-                  ]}
-                />
-              <% object.type == :circle -> %>
-                <circle
-                  :if={Map.get(object, :tangent, false)}
-                  cx={fr(object.x)}
-                  cy={fr(object.y)}
-                  r="1.5"
-                  fill={object.color}
-                  stroke="none"
-                  class="scene-circle-tangent"
-                />
-                <polygon
-                  :if={Map.has_key?(object, :polygon)}
-                  points={Enum.map_join(object.polygon, " ", fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)}
-                  fill={object.color}
-                  fill-opacity="0.12"
-                  stroke-width="2"
-                  vector-effect="non-scaling-stroke"
-                  class="scene-circle"
-                />
-                <line
-                  :if={Map.get(object, :ellipse_line)}
-                  x1={object.ellipse_line.x1}
-                  y1={object.ellipse_line.y1}
-                  x2={object.ellipse_line.x2}
-                  y2={object.ellipse_line.y2}
-                  transform={"rotate(#{object.ellipse_line.angle} #{object.ellipse_line.center_x} #{object.ellipse_line.center_y})"}
-                  fill="none"
-                  stroke={object.color}
-                  stroke-width="2"
-                  vector-effect="non-scaling-stroke"
-                  class="scene-circle"
-                />
-                <ellipse
-                  :if={Map.has_key?(object, :ellipse) && is_nil(object.ellipse_line)}
-                  cx={fr(object.ellipse.center_x)}
-                  cy={fr(object.ellipse.center_y)}
-                  rx={fr(object.ellipse.radius_a)}
-                  ry={fr(object.ellipse.radius_b)}
-                  transform={"rotate(#{fr(object.ellipse.angle * 180 / :math.pi())} #{fr(object.ellipse.center_x)} #{fr(object.ellipse.center_y)})"}
-                  fill={object.color}
-                  fill-opacity="0.12"
-                  stroke-width="2"
-                  vector-effect="non-scaling-stroke"
-                  class="scene-circle"
-                />
-              <% object.type == :point -> %>
-                <circle
-                  cx={fr(object.x)}
-                  cy={fr(object.y)}
-                  r={fr(3 / :math.sqrt(object.depth))}
-                  fill={object.color}
-                  stroke="none"
-                  class="scene-point"
-                />
-              <% object.type == :point_pair -> %>
-                <line
-                  x1={fr(elem(object.a, 0))}
-                  y1={fr(elem(object.a, 1))}
-                  x2={fr(elem(object.b, 0))}
-                  y2={fr(elem(object.b, 1))}
-                  opacity="0.25"
-                  stroke-dasharray={"#{fr(70 / object.depth)} #{fr(40 / object.depth)}"}
-                  stroke-width="3"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  vector-effect="non-scaling-stroke"
-                  class="point-pair-link"
-                />
-                <circle
-                  :if={object.a_visible}
-                  cx={fr(elem(object.a, 0))}
-                  cy={fr(elem(object.a, 1))}
-                  r={fr(5 / :math.sqrt(elem(object.a, 2)))}
-                  fill={object.color}
-                  stroke="#fff"
-                  stroke-width="2"
-                  vector-effect="non-scaling-stroke"
-                  class="point-pair-point"
-                />
-                <circle
-                  :if={object.b_visible}
-                  cx={fr(elem(object.b, 0))}
-                  cy={fr(elem(object.b, 1))}
-                  r={fr(5 / :math.sqrt(elem(object.b, 2)))}
-                  fill={object.color}
-                  stroke="#fff"
-                  stroke-width="2"
-                  vector-effect="non-scaling-stroke"
-                  class="point-pair-point"
-                />
-              <% object.type == :line -> %>
-                <line
-                  x1={fr(object.x1)}
-                  y1={fr(object.y1)}
-                  x2={fr(object.x2)}
-                  y2={fr(object.y2)}
-                  stroke-width="2"
-                  vector-effect="non-scaling-stroke"
-                  class="scene-line"
-                />
-              <% true -> %>
-            <% end %>
-          </g>
-        </g>
-        <g
-          :if={@show_point_cloud}
-          id="point-cloud"
-          data-point-count={length(@projected_point_cloud)}
-          opacity="0.65"
-        >
-          <circle
-            :for={{x, y, depth} <- @projected_point_cloud}
-            cx={fr(x)}
-            cy={fr(y)}
-            r={fr(14 / depth)}
-            fill="#f97316"
-          />
-        </g>
-        <g
-          :if={@show_vector_field}
-          id="vector-field"
-          data-arrow-count={Enum.count(@projected_vector_field, &(&1.paths != []))}
-          data-computing={@vector_field_computing}
-          opacity="0.65"
-          stroke="#f97316"
-        >
-          <path
-            :for={arrow <- @projected_vector_field}
-            id={"#{arrow.id}-base"}
-            d={vector_field_paths_path(arrow.paths)}
-            pathLength="1"
-            data-step-count="10"
-            fill="none"
-            stroke-width="3"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            vector-effect="non-scaling-stroke"
-            opacity="0.35"
-            class="vector-field-arrow-base"
-          />
-          <path
-            :for={arrow <- @projected_vector_field}
-            id={arrow.id}
-            d={vector_field_paths_path(arrow.paths)}
-            marker-end={if(arrow.complete?, do: "url(##{arrow.marker_id})")}
-            pathLength="1"
-            data-step-count="10"
-            fill="none"
-            stroke-width="3"
-            stroke-dasharray="0.32 0.48"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            vector-effect="non-scaling-stroke"
-            class="vector-field-arrow"
-          >
-            <animate
-              attributeName="stroke-dashoffset"
-              from="0"
-              to="-0.8"
-              dur="1s"
-              begin="0.35s"
-              repeatCount="indefinite"
+        <g mask={if(@show_origin_fade, do: "url(#cga3-origin-fade)")}>
+          <g :for={grid <- @ground_grid} id="cga3-ground-grid" stroke={grid.color} opacity="0.16">
+            <polygon
+              :for={points <- grid.cells}
+              points={points |> Enum.map(fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end) |> Enum.join(" ")}
+              fill="none"
+              stroke-width="0.55"
+              vector-effect="non-scaling-stroke"
+              class="ground-grid-cell"
             />
-          </path>
-        </g>
-        <g
-          :if={@show_point_cloud}
-          id="transformed-point-cloud"
-          data-point-count={length(@projected_transformed_point_cloud)}
-          opacity="0.55"
-        >
-          <circle
-            :for={{x, y, depth} <- @projected_transformed_point_cloud}
-            cx={fr(x)}
-            cy={fr(y)}
-            r={fr(14 / depth)}
-            fill="#2563eb"
-          />
+          </g>
+          <g
+            id="scene-elements"
+            display={if(@show_scene_elements, do: "inline", else: "none")}
+          >
+            <g :for={object <- @scene_elements} id={"scene-object-#{object.id}"} stroke={object.color}>
+              <%= cond do %>
+                <% object.type == :plane -> %>
+                  <polygon
+                    :if={object.fill}
+                    points={
+                      object.fill
+                      |> Enum.map(fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)
+                      |> Enum.join(" ")
+                    }
+                    fill={object.color}
+                    stroke="none"
+                    opacity="0.1"
+                    class="plane-fill"
+                  />
+                  <polygon
+                    :for={points <- object.cells}
+                    points={
+                      points |> Enum.map(fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end) |> Enum.join(" ")
+                    }
+                    fill="none"
+                    stroke-width="0.7"
+                    vector-effect="non-scaling-stroke"
+                    class="grid-cell"
+                  />
+                <% object.type == :sphere -> %>
+                  <polygon
+                    :if={object.fill && Map.has_key?(object.fill, :points)}
+                    points={
+                      Enum.map_join(object.fill.points, " ", fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)
+                    }
+                    fill={object.color}
+                    stroke="none"
+                    opacity={if(object.imaginary, do: "0.035", else: "0.12")}
+                    class={["sphere-fill", object.imaginary && "sphere-fill-imaginary"]}
+                  />
+                  <ellipse
+                    :if={object.fill && !Map.has_key?(object.fill, :points)}
+                    cx={fr(object.fill.center_x)}
+                    cy={fr(object.fill.center_y)}
+                    rx={fr(object.fill.radius_a)}
+                    ry={fr(object.fill.radius_b)}
+                    transform={"rotate(#{fr(object.fill.angle * 180 / :math.pi())} #{fr(object.fill.center_x)} #{fr(object.fill.center_y)})"}
+                    fill={object.color}
+                    stroke="none"
+                    opacity={if(object.imaginary, do: "0.035", else: "0.12")}
+                    class={["sphere-fill", object.imaginary && "sphere-fill-imaginary"]}
+                  />
+                  <circle
+                    :if={object.tangent}
+                    cx={fr(elem(object.tangent, 0))}
+                    cy={fr(elem(object.tangent, 1))}
+                    r="2"
+                    fill={object.color}
+                    stroke="none"
+                    class="sphere-tangent"
+                  />
+                  <polygon
+                    :for={ellipse <- object.ellipses}
+                    :if={Map.has_key?(ellipse, :points)}
+                    points={
+                      Enum.map_join(ellipse.points, " ", fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)
+                    }
+                    fill="none"
+                    stroke-width={if(ellipse.secondary, do: "1", else: "2")}
+                    opacity={if(ellipse.secondary, do: "0.72")}
+                    stroke-dasharray={if(object.imaginary, do: "5 3")}
+                    vector-effect="non-scaling-stroke"
+                    class={[
+                      "sphere-ring",
+                      ellipse.secondary && "sphere-ring-secondary",
+                      object.imaginary && "sphere-ring-imaginary"
+                    ]}
+                  />
+                  <line
+                    :for={ellipse <- object.ellipses}
+                    :if={
+                      !Map.has_key?(ellipse, :points) && fr(ellipse.radius_b) <= 0.0 &&
+                        fr(ellipse.radius_a) > 0.0
+                    }
+                    x1={fr(ellipse.center_x) - fr(ellipse.radius_a)}
+                    y1={fr(ellipse.center_y)}
+                    x2={fr(ellipse.center_x) + fr(ellipse.radius_a)}
+                    y2={fr(ellipse.center_y)}
+                    transform={"rotate(#{fr(ellipse.angle * 180 / :math.pi())} #{fr(ellipse.center_x)} #{fr(ellipse.center_y)})"}
+                    fill="none"
+                    stroke-width={if(ellipse.secondary, do: "1", else: "2")}
+                    opacity={if(ellipse.secondary, do: "0.72")}
+                    stroke-dasharray={if(object.imaginary, do: "5 3")}
+                    vector-effect="non-scaling-stroke"
+                    class={[
+                      "sphere-ring",
+                      ellipse.secondary && "sphere-ring-secondary",
+                      object.imaginary && "sphere-ring-imaginary"
+                    ]}
+                  />
+                  <ellipse
+                    :for={ellipse <- object.ellipses}
+                    :if={
+                      !Map.has_key?(ellipse, :points) && fr(ellipse.radius_b) > 0.0 &&
+                        fr(ellipse.radius_a) > 0.0
+                    }
+                    cx={fr(ellipse.center_x)}
+                    cy={fr(ellipse.center_y)}
+                    rx={fr(ellipse.radius_a)}
+                    ry={fr(ellipse.radius_b)}
+                    transform={"rotate(#{fr(ellipse.angle * 180 / :math.pi())} #{fr(ellipse.center_x)} #{fr(ellipse.center_y)})"}
+                    fill="none"
+                    stroke-width={if(ellipse.secondary, do: "1", else: "2")}
+                    opacity={if(ellipse.secondary, do: "0.72")}
+                    stroke-dasharray={if(object.imaginary, do: "5 3")}
+                    vector-effect="non-scaling-stroke"
+                    class={[
+                      "sphere-ring",
+                      ellipse.secondary && "sphere-ring-secondary",
+                      object.imaginary && "sphere-ring-imaginary"
+                    ]}
+                  />
+                <% object.type == :circle -> %>
+                  <circle
+                    :if={Map.get(object, :tangent, false)}
+                    cx={fr(object.x)}
+                    cy={fr(object.y)}
+                    r="1.5"
+                    fill={object.color}
+                    stroke="none"
+                    class="scene-circle-tangent"
+                  />
+                  <polygon
+                    :if={Map.has_key?(object, :polygon)}
+                    points={
+                      Enum.map_join(object.polygon, " ", fn {x, y, _} -> "#{fr(x)},#{fr(y)}" end)
+                    }
+                    fill={object.color}
+                    fill-opacity="0.12"
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                    class="scene-circle"
+                  />
+                  <line
+                    :if={Map.get(object, :ellipse_line)}
+                    x1={object.ellipse_line.x1}
+                    y1={object.ellipse_line.y1}
+                    x2={object.ellipse_line.x2}
+                    y2={object.ellipse_line.y2}
+                    transform={"rotate(#{object.ellipse_line.angle} #{object.ellipse_line.center_x} #{object.ellipse_line.center_y})"}
+                    fill="none"
+                    stroke={object.color}
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                    class="scene-circle"
+                  />
+                  <ellipse
+                    :if={Map.has_key?(object, :ellipse) && is_nil(object.ellipse_line)}
+                    cx={fr(object.ellipse.center_x)}
+                    cy={fr(object.ellipse.center_y)}
+                    rx={fr(object.ellipse.radius_a)}
+                    ry={fr(object.ellipse.radius_b)}
+                    transform={"rotate(#{fr(object.ellipse.angle * 180 / :math.pi())} #{fr(object.ellipse.center_x)} #{fr(object.ellipse.center_y)})"}
+                    fill={object.color}
+                    fill-opacity="0.12"
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                    class="scene-circle"
+                  />
+                <% object.type == :point -> %>
+                  <circle
+                    cx={fr(object.x)}
+                    cy={fr(object.y)}
+                    r={fr(3 / :math.sqrt(object.depth))}
+                    fill={object.color}
+                    stroke="none"
+                    class="scene-point"
+                  />
+                <% object.type == :point_pair -> %>
+                  <line
+                    x1={fr(elem(object.a, 0))}
+                    y1={fr(elem(object.a, 1))}
+                    x2={fr(elem(object.b, 0))}
+                    y2={fr(elem(object.b, 1))}
+                    opacity="0.25"
+                    stroke-dasharray={"#{fr(70 / object.depth)} #{fr(40 / object.depth)}"}
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    vector-effect="non-scaling-stroke"
+                    class="point-pair-link"
+                  />
+                  <circle
+                    :if={object.a_visible}
+                    cx={fr(elem(object.a, 0))}
+                    cy={fr(elem(object.a, 1))}
+                    r={fr(5 / :math.sqrt(elem(object.a, 2)))}
+                    fill={object.color}
+                    stroke="#fff"
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                    class="point-pair-point"
+                  />
+                  <circle
+                    :if={object.b_visible}
+                    cx={fr(elem(object.b, 0))}
+                    cy={fr(elem(object.b, 1))}
+                    r={fr(5 / :math.sqrt(elem(object.b, 2)))}
+                    fill={object.color}
+                    stroke="#fff"
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                    class="point-pair-point"
+                  />
+                <% object.type == :line -> %>
+                  <line
+                    x1={fr(object.x1)}
+                    y1={fr(object.y1)}
+                    x2={fr(object.x2)}
+                    y2={fr(object.y2)}
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                    class="scene-line"
+                  />
+                <% true -> %>
+              <% end %>
+            </g>
+          </g>
+          <g
+            :if={@show_point_cloud}
+            id="point-cloud"
+            data-point-count={length(@projected_point_cloud)}
+            opacity="0.65"
+          >
+            <circle
+              :for={{x, y, depth} <- @projected_point_cloud}
+              cx={fr(x)}
+              cy={fr(y)}
+              r={fr(14 / depth)}
+              fill="#f97316"
+            />
+          </g>
+          <g
+            :if={@show_vector_field}
+            id="vector-field"
+            data-arrow-count={Enum.count(@projected_vector_field, &(&1.paths != []))}
+            data-computing={@vector_field_computing}
+            opacity="0.65"
+            stroke="#f97316"
+          >
+            <path
+              :for={arrow <- @projected_vector_field}
+              id={"#{arrow.id}-base"}
+              d={vector_field_paths_path(arrow.paths)}
+              pathLength="1"
+              data-step-count="10"
+              fill="none"
+              stroke-width="3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              vector-effect="non-scaling-stroke"
+              opacity="0.35"
+              class="vector-field-arrow-base"
+            />
+            <path
+              :for={arrow <- @projected_vector_field}
+              id={arrow.id}
+              d={vector_field_paths_path(arrow.paths)}
+              marker-end={if(arrow.complete?, do: "url(##{arrow.marker_id})")}
+              pathLength="1"
+              data-step-count="10"
+              fill="none"
+              stroke-width="3"
+              stroke-dasharray="0.32 0.48"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              vector-effect="non-scaling-stroke"
+              class="vector-field-arrow"
+            >
+              <animate
+                attributeName="stroke-dashoffset"
+                from="0"
+                to="-0.8"
+                dur="1s"
+                begin="0.35s"
+                repeatCount="indefinite"
+              />
+            </path>
+          </g>
+          <g
+            :if={@show_point_cloud}
+            id="transformed-point-cloud"
+            data-point-count={length(@projected_transformed_point_cloud)}
+            opacity="0.55"
+          >
+            <circle
+              :for={{x, y, depth} <- @projected_transformed_point_cloud}
+              cx={fr(x)}
+              cy={fr(y)}
+              r={fr(14 / depth)}
+              fill="#2563eb"
+            />
+          </g>
         </g>
       </svg>
       <svg

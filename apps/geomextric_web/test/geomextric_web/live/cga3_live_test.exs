@@ -354,6 +354,21 @@ defmodule GeomextricWeb.CGA3LiveTest do
     refute has_element?(view, "#scene-object-gp-all-result")
   end
 
+  test "fades scene geometry beyond the projected ground-grid boundary", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/cga3")
+
+    assert has_element?(view, "#cga3-origin-fade-visibility")
+    assert has_element?(view, "#cga3-show-origin-fade:checked")
+    assert has_element?(view, "#cga3-origin-fade-gradient stop[offset='72%']")
+    assert has_element?(view, "#cga3-origin-fade-gradient stop[offset='100%'][stop-opacity='0']")
+    assert has_element?(view, "svg#cga3-scene g[mask='url(#cga3-origin-fade)']")
+
+    render_change(element(view, "#cga3-origin-fade-visibility"), %{"origin_fade" => "off"})
+
+    refute has_element?(view, "#cga3-show-origin-fade:checked")
+    refute has_element?(view, "svg#cga3-scene g[mask='url(#cga3-origin-fade)']")
+  end
+
   test "toggles scene elements independently from the scene overlays", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/cga3")
 
