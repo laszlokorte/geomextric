@@ -6,7 +6,13 @@ This is a proof of concept for building an interactive and collaborative 2D and 
 
 ![Preview Screenshot](./guide/preview.png)
 
+![Preview Screenshot](./guide/sdf3d.png)
+
 ![Preview Screenshot](./guide/3d.png)
+
+![Preview Screenshot](./guide/cga2.svg)
+
+![Preview Screenshot](./guide/cga3.svg)
 
 Currently only a single canvas shared between all users is available.
 
